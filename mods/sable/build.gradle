@@ -47,6 +47,13 @@ configurations {
     compileOnly.extendsFrom blueMap3dApi
 }
 
+neoForge {
+    unitTest {
+        enable()
+        testedMod = mods.dtsable
+    }
+}
+
 dependencies {
     blueMap3dApi 'maven.modrinth:bluemap3d:uvOWyKr9' // BlueMap3D 1.1.0, optional at runtime
     compileOnly 'maven.modrinth:bluemap:8iJcPOHJ' // BlueMap 5.7 API
@@ -78,6 +85,7 @@ dependencies {
 
 tasks.named('test', Test).configure {
     useJUnitPlatform()
+    maxHeapSize = '3G' // NeoForge bootstraps the dev mod set for saved-data and integration tests.
     inputs.files configurations.blueMap3dApi
     doFirst {
         systemProperty 'dtsable.bluemap3dJar', configurations.blueMap3dApi.singleFile.absolutePath

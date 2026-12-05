@@ -3,6 +3,7 @@ package com.skcraft.dtsable.compat;
 import com.dtteam.dynamictrees.block.branch.BranchBlock;
 import com.dtteam.dynamictrees.block.branch.TrunkShellBlock;
 import com.dtteam.dynamictrees.block.leaves.DynamicLeavesBlock;
+import com.dtteam.dynamictrees.tree.TreeHelper;
 import com.skcraft.dtsable.dt.DtSableConfig;
 import com.skcraft.dtsable.tree.FallenTreeBody;
 import com.skcraft.dtsable.tree.FallenTreeRegistry;
@@ -49,6 +50,7 @@ import java.util.UUID;
 @WailaPlugin
 public class HarvestHintPlugin implements IWailaPlugin {
     public static final String TAG = "dtsable_harvest";
+    public static final String STANDING_TAG = "dtsable_standing_volume";
     private static final ResourceLocation UID = ResourceLocation.fromNamespaceAndPath("dtsable", "harvest_hint");
 
     private final Provider provider = new Provider();
@@ -150,7 +152,14 @@ public class HarvestHintPlugin implements IWailaPlugin {
         public void appendServerData(CompoundTag tag, BlockAccessor accessor) {
             if (!DtSableConfig.isEnabled() || !(accessor.getLevel() instanceof ServerLevel level)) return;
             BlockPos pos = accessor.getPosition();
-            if (FallenTreeRegistry.find(level, pos).isEmpty()) return;
+            if (FallenTreeRegistry.find(level, pos).isEmpty()) {
+                BlockPos core = TreeHelper.dereferenceTrunkShell(level, pos);
+                if (!TreeHelper.isBranch(level.getBlockState(core))) return;
+                var species = TreeHelper.getExactSpecies(level, core);
+                var volume = StandingTreeVolume.cascade(level, core, species);
+                if (volume != null) tag.putIntArray(STANDING_TAG, volume.getRawVolumesArray());
+                return;
+            }
             tag.put(TAG, stacksFor(level, pos, accessor.getPlayer()).copy());
         }
 

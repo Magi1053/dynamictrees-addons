@@ -52,7 +52,7 @@ public final class DtSableConfig {
                 .comment("Friction multiplier for Dynamic Trees wood in Sable physics bodies.")
                 .defineInRange("fallen_wood_friction", 2.0D, 0.0D, 10.0D);
         fallen_sticks_per_log = builder
-                .comment("How often a broken or collided branch rolls sticks, relative to vanilla leaves. 4 is the leaf rate (2% at no Fortune, 1 or 2 sticks); 0 never drops; 8 is twice as often. Logs are not affected.")
+                .comment("Legacy setting retained for existing configs. Small branches now always drop one stick; grown branches and leaves do not drop sticks.")
                 .defineInRange("fallen_sticks_per_log", 4, 0, 8);
         leaf_break_on_impact = builder
                 .comment("Unused: Sable fragile collision already breaks leaves on ground impact.")

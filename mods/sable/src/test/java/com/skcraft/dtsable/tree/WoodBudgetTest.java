@@ -13,6 +13,18 @@ class WoodBudgetTest {
     private static final int STRIPPED_OAK = 1;
 
     @Test
+    void splittingFractionalLimbsDoesNotLoseAWholeTreesLog() {
+        Map<Integer, Integer> parent = new HashMap<>(Map.of(OAK, 4_608));
+        Map<Integer, Integer> child = WoodBudget.takeSplitShare(parent,
+                Map.of(OAK, 2_304), Map.of(OAK, 4_608));
+        int paid = WoodBudget.pay(parent, Map.of(), new HashMap<>())
+                .getOrDefault(OAK, 0)
+                + WoodBudget.pay(child, Map.of(), new HashMap<>())
+                .getOrDefault(OAK, 0);
+        assertEquals(4_096, paid, "two fractional limbs together still owe one log");
+    }
+
+    @Test
     void strippingMovesTheBlocksDebtToTheStrippedBranch() {
         Map<Integer, Integer> unpaid = new HashMap<>(Map.of(OAK, 4_096 * 3));
         assertEquals(4_096, WoodBudget.transfer(unpaid, OAK, STRIPPED_OAK, 4_096));

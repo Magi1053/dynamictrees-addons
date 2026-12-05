@@ -25,7 +25,7 @@ public final class WoodBudget {
     /** Scaled, normalised volume one block pays for. Stripped blocks pay for their pre-strip radius. */
     public static int volumeOf(BlockState state, int radius, int baseRadius, double scale) {
         int yieldRadius = DtIntegration.yieldRadius(state, radius);
-        return WoodYield.scaledVolume(WoodYield.volumeForRadius(yieldRadius, baseRadius), scale);
+        return WoodYield.scaledVolume(WoodYield.logVolumeForRadius(yieldRadius, baseRadius), scale);
     }
 
     /** Scaled, normalised volume of the wood currently at these plot positions. */
@@ -41,18 +41,12 @@ public final class WoodBudget {
     /** Pays every branch type. Returns volume to drop per index and writes what is still owed to {@code unpaidOut}. */
     public static Map<Integer, Integer> pay(Map<Integer, Integer> unpaid, Map<Integer, Integer> remaining,
                                             Map<Integer, Integer> unpaidOut) {
-        return pay(unpaid, remaining, unpaidOut, WoodYield.STICK_VOLUME);
-    }
-
-    /** @param stickCost budget volume one stick consumes, see {@link WoodYield#stickCost(int)} */
-    public static Map<Integer, Integer> pay(Map<Integer, Integer> unpaid, Map<Integer, Integer> remaining,
-                                            Map<Integer, Integer> unpaidOut, int stickCost) {
         Map<Integer, Integer> paid = new HashMap<>();
         Set<Integer> indices = new HashSet<>(unpaid.keySet());
         indices.addAll(remaining.keySet());
         for (int index : indices) {
             WoodYield.Payment payment = WoodYield.pay(unpaid.getOrDefault(index, 0),
-                    remaining.getOrDefault(index, 0), stickCost);
+                    remaining.getOrDefault(index, 0));
             if (payment.paidVolume() > 0) paid.put(index, payment.paidVolume());
             if (payment.remainingUnpaid() > 0) unpaidOut.put(index, payment.remainingUnpaid());
         }
@@ -86,7 +80,7 @@ public final class WoodBudget {
         }
     }
 
-    /** Volume that leaves with wood moving to a split body, removed from {@code unpaid} in place. */
+    /** Whole-log share moving to a split body, removed from {@code unpaid}; fractional credit stays with the source. */
     public static Map<Integer, Integer> takeSplitShare(Map<Integer, Integer> unpaid, Map<Integer, Integer> moved,
                                                        Map<Integer, Integer> totalRemaining) {
         Map<Integer, Integer> share = new HashMap<>();

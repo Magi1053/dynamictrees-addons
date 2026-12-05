@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WoodYieldTest {
-    private static final int RADIUS_3 = WoodYield.volumeForRadius(3);
+    private static final int PARTIAL_VOLUME = 576;
 
     @Test
     void oakBlocksPayDtsOwnAreaRule() {
@@ -30,7 +30,7 @@ class WoodYieldTest {
         int total = 0;
         for (int radius : trunk) total += WoodYield.volumeForRadius(radius, 6);
         assertEquals(3, WoodYield.pay(total, 0).logs());
-        assertEquals(6, WoodYield.pay(total, 0).sticks());
+        assertEquals(total - 3 * WoodYield.FULL_LOG_VOLUME, WoodYield.pay(total, 0).remainingUnpaid());
         // A birch canopy of twigs stays cheap: 14 radius-2 and 9 radius-1 blocks are under two logs.
         assertEquals(1, WoodYield.pay(14 * WoodYield.volumeForRadius(2, 6) + 9 * WoodYield.volumeForRadius(1, 6), 0).logs());
         // The same trunk measured by DT's radius-8 area rule is only two logs.
@@ -65,7 +65,7 @@ class WoodYieldTest {
         assertEquals(1, WoodYield.pay(WoodYield.volumeForRadius(8), 0).logs());
         WoodYield.Payment mega = WoodYield.pay(WoodYield.volumeForRadius(16), 0);
         assertEquals(4, mega.logs());
-        assertEquals(0, mega.sticks());
+        assertEquals(0, mega.remainingUnpaid());
         assertEquals(9, WoodYield.pay(WoodYield.volumeForRadius(24), 0).logs());
     }
 
@@ -77,96 +77,85 @@ class WoodYieldTest {
     }
 
     @Test
-    void branchSticksUseTheVanillaLeafChance() {
-        assertEquals(0.02F, WoodYield.branchStickChance(0, 4), 0.0001F);
-        assertEquals(0.1F, WoodYield.branchStickChance(4, 4), 0.0001F);
-        assertEquals(0F, WoodYield.branchStickChance(0, 0), 0.0001F);
-        assertEquals(0.04F, WoodYield.branchStickChance(0, 8), 0.0001F);
-        assertTrue(WoodYield.branchDropsStick(0.019F, 0, 4));
-        assertFalse(WoodYield.branchDropsStick(0.02F, 0, 4));
-        assertFalse(WoodYield.branchDropsStick(0F, 0, 0));
+    void onlyLogSizedWoodAccumulatesLogCredit() {
+        for (int base = 1; base <= 24; base++) {
+            for (int radius = 1; radius < WoodThickness.THRESHOLD; radius++) {
+                assertTrue(WoodYield.isTwig(radius));
+                assertEquals(0, WoodYield.logVolumeForRadius(radius, base));
+            }
+            for (int radius = WoodThickness.THRESHOLD; radius <= 24; radius++) {
+                assertFalse(WoodYield.isTwig(radius));
+                assertEquals(WoodYield.volumeForRadius(radius, base), WoodYield.logVolumeForRadius(radius, base));
+            }
+        }
     }
 
     @Test
-    void fewerSticksPerLogMakesEachStickCostMoreRemainder() {
-        assertEquals(512, WoodYield.stickCost(8));
-        assertEquals(1_024, WoodYield.stickCost(4));
-        assertEquals(Integer.MAX_VALUE, WoodYield.stickCost(0));
-        // 4096 + 3072 of remainder: DT pays 6 sticks, four-per-log pays 3, zero pays none.
-        WoodYield.Payment dt = WoodYield.pay(7_168, 0, WoodYield.stickCost(8));
-        assertEquals(1, dt.logs());
-        assertEquals(6, dt.sticks());
-        WoodYield.Payment half = WoodYield.pay(7_168, 0, WoodYield.stickCost(4));
-        assertEquals(1, half.logs());
-        assertEquals(3, half.sticks());
-        assertEquals(1 * 4_096 + 3 * 512, half.paidVolume(), "DT loot volume still counts a stick as 512");
-        assertEquals(0, WoodYield.pay(7_168, 0, WoodYield.stickCost(0)).sticks());
+    void partialLogRemainderStaysUnpaid() {
+        WoodYield.Payment payment = WoodYield.pay(7_168, 0);
+        assertEquals(1, payment.logs());
+        assertEquals(4_096, payment.paidVolume());
+        assertEquals(3_072, payment.remainingUnpaid());
     }
 
     @Test
-    void singleTwigPaysNothingOnItsOwn() {
-        WoodYield.Payment twig = WoodYield.pay(WoodYield.volumeForRadius(1), 0);
-        assertEquals(0, twig.logs());
-        assertEquals(0, twig.sticks()); // 64 volume is below one stick; it only counts in a sum
+    void subLogCreditPaysNothingOnItsOwn() {
+        WoodYield.Payment payment = WoodYield.pay(64, 0);
+        assertEquals(0, payment.paidVolume());
+        assertEquals(64, payment.remainingUnpaid());
     }
 
     @Test
-    void thinRunSumsToALogAndCarriesTheRemainder() {
-        int total = RADIUS_3 * 8; // 8 × 576 = 4608 = one log plus one stick
+    void partialCreditsSumToALogAndCarryTheRemainder() {
+        int total = PARTIAL_VOLUME * 8;
         int unpaid = total;
         int logs = 0;
-        int sticks = 0;
         for (int removed = 1; removed <= 8; removed++) {
-            int remaining = total - RADIUS_3 * removed;
+            int remaining = total - PARTIAL_VOLUME * removed;
             WoodYield.Payment payment = WoodYield.pay(unpaid, remaining);
             logs += payment.logs();
-            sticks += payment.sticks();
             unpaid = payment.remainingUnpaid();
             if (removed < 8) assertEquals(0, logs, "no log before enough wood has left the body");
         }
         assertEquals(1, logs);
-        assertEquals(1, sticks);
-        assertEquals(0, unpaid);
+        assertEquals(total - WoodYield.FULL_LOG_VOLUME, unpaid);
     }
 
     @Test
     void partialHarvestsMatchPayingAllAtOnce() {
         int[] radii = {8, 4, 4, 3, 3, 2, 1, 1};
         int total = 0;
-        for (int radius : radii) total += WoodYield.volumeForRadius(radius);
+        for (int radius : radii) total += WoodYield.logVolumeForRadius(radius, 8);
         WoodYield.Payment whole = WoodYield.pay(total, 0);
 
         int unpaid = total;
         int remaining = total;
         int logs = 0;
-        int sticks = 0;
         int[][] harvests = {{8, 4}, {4, 3, 3}, {2, 1, 1}};
         for (int[] harvest : harvests) {
-            for (int radius : harvest) remaining -= WoodYield.volumeForRadius(radius);
+            for (int radius : harvest) remaining -= WoodYield.logVolumeForRadius(radius, 8);
             WoodYield.Payment payment = WoodYield.pay(unpaid, remaining);
             logs += payment.logs();
-            sticks += payment.sticks();
             unpaid = payment.remainingUnpaid();
         }
         assertEquals(whole.logs(), logs);
-        assertEquals(whole.sticks(), sticks);
+        assertEquals(whole.remainingUnpaid(), unpaid);
         assertEquals(0, remaining);
     }
 
     @Test
-    void sticksNeverEatAFutureLog() {
-        // 4096 + 64: sub-stick wood leaves first. Nothing is paid and nothing is lost.
+    void partialRemovalsNeverSpendAFutureLog() {
+        // 4096 + 64: fractional wood leaves first. Nothing is paid and nothing is lost.
         WoodYield.Payment first = WoodYield.pay(4_160, 4_096);
         assertEquals(0, first.logs());
-        assertEquals(0, first.sticks());
         assertEquals(4_160, first.remainingUnpaid());
-        // 4096 + 1024: a quarter-log block leaves first. Only two sticks fit without losing the log.
+        // A quarter-log removal leaves its credit available for a later whole-log payout.
         WoodYield.Payment second = WoodYield.pay(5_120, 4_096);
         assertEquals(0, second.logs());
-        assertEquals(2, second.sticks());
+        assertEquals(5_120, second.remainingUnpaid());
         WoodYield.Payment last = WoodYield.pay(second.remainingUnpaid(), 0);
         assertEquals(1, last.logs());
-        assertEquals(0, last.sticks());
+        assertEquals(1_024, last.remainingUnpaid());
     }
 
     @Test
@@ -178,7 +167,8 @@ class WoodYieldTest {
 
     @Test
     void splitDividesUnpaidByMovedVolume() {
-        assertEquals(1_024, WoodYield.splitShare(4_096, 256, 1_024));
+        assertEquals(0, WoodYield.splitShare(4_096, 256, 1_024)); // keep the indivisible log with the source
+        assertEquals(4_096, WoodYield.splitShare(16_384, 256, 1_024));
         assertEquals(4_096, WoodYield.splitShare(4_096, 1_024, 1_024));
         assertEquals(0, WoodYield.splitShare(4_096, 0, 1_024));
     }

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.12
+
+- Small branches have a 10% chance to drop one stick. Leaves and grown wood no longer drop sticks.
+- Preserve normal leaf loot and Fortune effects, replacing supported saplings with Dynamic Trees seeds.
+- Restore original species seed drop rates without forced payouts or per-tree caps.
+- Fix missing seed drops from fruiting trees such as BWG baobab.
+- Fix excess log drops and keep yields consistent across chopping orders, reloads, fallen-tree splits and Create harvesting.
+
 ## 1.1.11
 
 - Fallen leaves now pay their normal species loot when hydration, shade or water removes them, matching manual and impact harvesting.

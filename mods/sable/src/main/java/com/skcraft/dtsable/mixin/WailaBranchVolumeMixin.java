@@ -50,6 +50,13 @@ public abstract class WailaBranchVolumeMixin {
             cir.setReturnValue(new NetVolumeNode.Volume());
             return;
         }
+        if (accessor != null && accessor.getServerData().contains(HarvestHintPlugin.STANDING_TAG, Tag.TAG_INT_ARRAY)) {
+            NetVolumeNode.Volume volume = new NetVolumeNode.Volume();
+            int[] raw = accessor.getServerData().getIntArray(HarvestHintPlugin.STANDING_TAG);
+            for (int index = 0; index < raw.length; index++) if (raw[index] > 0) volume.addVolume(raw[index], index);
+            cir.setReturnValue(withStickHint(volume));
+            return;
+        }
         NetVolumeNode.Volume standing = StandingTreeVolume.cascade(level, pos, species);
         if (standing != null) cir.setReturnValue(withStickHint(standing));
     }
@@ -82,7 +89,7 @@ public abstract class WailaBranchVolumeMixin {
         for (int index = 0; index < raw.length; index++) {
             int volume = raw[index];
             if (volume > 0 && !added) {
-                volume += perLog / 8;
+                volume = volume / perLog * perLog + perLog / 8;
                 added = true;
             }
             if (volume > 0) nudged.addVolume(volume, index);

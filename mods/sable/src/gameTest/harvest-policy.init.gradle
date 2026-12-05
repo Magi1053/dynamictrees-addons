@@ -1,0 +1,55 @@
+allprojects { p ->
+    p.pluginManager.withPlugin('net.neoforged.moddev') {
+        if (p.name == 'sable') {
+            String scenario = p.findProperty('treePolicyScenario') ?: 'policy'
+            if (!(scenario in ['policy', 'magic', 'native', 'yields'])) {
+                throw new GradleException('treePolicyScenario must be policy, magic, native or yields')
+            }
+            String directory = p.findProperty('treePolicyGameDir')
+            if (!directory) {
+                throw new GradleException('Supply -PtreePolicyGameDir=<absolute fresh disposable directory>')
+            }
+            File isolatedGameDirectory = new File(directory)
+            if (!isolatedGameDirectory.isAbsolute() || (isolatedGameDirectory.exists() && isolatedGameDirectory.listFiles().length != 0)) {
+                throw new GradleException('treePolicyGameDir must be an absolute, fresh disposable directory')
+            }
+            File profileBuild = new File(isolatedGameDirectory.parentFile, isolatedGameDirectory.name + '-build')
+            p.layout.buildDirectory.set(profileBuild)
+            p.sourceSets.main.java.srcDir("src/gameTest/${scenario}/java")
+            p.sourceSets.main.resources.srcDir('src/gameTest/policy/resources')
+            p.afterEvaluate {
+                p.tasks.named('generateModMetadata', ProcessResources).configure {
+                    into new File(profileBuild, 'generated/sources/modMetadata')
+                }
+            }
+            if (scenario == 'magic') {
+                ['treePolicyDtbopJar', 'treePolicyBopJar', 'treePolicyGlitchCoreJar'].each { property ->
+                    String path = p.findProperty(property)
+                    File jar = path ? new File(path) : null
+                    if (jar == null || !jar.isAbsolute() || !jar.isFile()) {
+                        throw new GradleException("Supply -P${property}=<absolute matching NeoForge 1.21.1 jar>")
+                    }
+                    p.dependencies.add('runtimeOnly', p.files(jar))
+                }
+            }
+            if (scenario == 'yields') {
+                ['treePolicyDtbwgJar', 'treePolicyDtplusJar'].each { property ->
+                    String path = p.findProperty(property)
+                    File jar = path ? new File(path) : null
+                    if (jar == null || !jar.isAbsolute() || !jar.isFile()) {
+                        throw new GradleException("Supply -P${property}=<absolute matching NeoForge 1.21.1 jar>")
+                    }
+                    p.dependencies.add('runtimeOnly', p.files(jar))
+                }
+            }
+            p.neoForge.runs {
+                treePolicyTest {
+                    type = 'gameTestServer'
+                    gameDirectory = isolatedGameDirectory
+                    systemProperty 'neoforge.enabledGameTestNamespaces', 'dtsable'
+                    jvmArgument '-Xmx6G'
+                }
+            }
+        }
+    }
+}

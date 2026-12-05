@@ -8,7 +8,11 @@ Behavior contract: [SPEC.md](SPEC.md). Implement against those rules; a fix that
 
 - Intercepts Dynamic Trees felling and assembles the cut volume into a Sable SubLevel
 - Standing branches break at primitive-log speed (not whole-tree radius hardness)
-- Log count on the fallen body matches Dynamic Trees volume yield; leftover sticks drop at the cut
+- Wood drops follow grown volume: cutting branches first or felling the whole tree gives the same total logs, with fractional wood preserved between cuts and reloads
+- Small branches have a 10% chance to drop one stick; log-sized branches supply logs, and only leaves roll saplings
+- Dynamic Trees leaves retain their species' original seed drop rates, Fortune and seasonal rules, without a guaranteed replacement
+- Independent leaf drops can accumulate multiple seeds; there is no one-seed or two-seed limit per tree
+- Ordinary leaves retain native loot rolls and extras, with registered saplings replaced by matching Dynamic Trees seeds
 - Leaves break on impact and decay after the body settles
 - Sneak while chopping to reverse topple direction
 
@@ -36,7 +40,7 @@ Rotated aircraft and Simulated connected storage have not been verified in game.
 
 ## Player tool policy
 
-Survival players need a usable axe to chop branches thicker than radius 2. Completing a slow wrong-tool trunk break deletes the entire connected tree without drops or physics conversion. Radius-1 and radius-2 twigs remain punchable, yielding partial sticks and occasional seeds without a falling body. Creative breaking and Create machinery keep their normal behavior.
+Survival players need a usable axe for log-sized branches (radius 4 or more). Completing a slow wrong-tool trunk break discards the normal cut without drops or physics conversion and preserves the rooted remainder. Small branches (radius 1-3) remain punchable and independently roll a 10% chance of one family stick, without logs or branch saplings. Only removed leaves can roll saplings. Creative breaking and Create machinery keep their normal behavior.
 
 ## Notes
 

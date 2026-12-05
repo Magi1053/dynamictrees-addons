@@ -68,8 +68,9 @@ its shells are gone, and the body pays loot (survival, non-creative).
 Loot comes from the body's grown-volume budget (section 7), never from a
 thickness dice roll. Volume is normalised to the tree's own base radius, so
 the thickest trunk block of any grown species is one log and thin species pay
-by height. Over the life of a body it pays exactly `floor(volume / 4096)` logs
-per branch type of that normalised volume. Sticks and other non-log drops are
+by cross-sectional area. Across the cut and all bodies, a tree pays exactly
+`floor(volume / 4096)` logs per branch type, regardless of cutting order.
+Each body pays its assigned whole-log budget. Sticks and other non-log drops are
 not part of that count.
 A thick core pays several logs from one block (radius 16 is four, radius 24 is
 nine). Trunk shells add no volume.
@@ -168,7 +169,8 @@ fall through to DT network destruction for a persisted managed body.
 
 ## 5. Felling (standing → fallen)
 
-1. Player chops a standing branch. DT computes `BranchDestructionData`.
+1. Snapshot the full rooted network before DT computes `BranchDestructionData`.
+   Its `basePos` is the cut position, not the standing tree's base.
 2. If disabled, over `max_blocks`, or already assembling: DT handles it.
 3. Otherwise intercept `FallingTreeEntity.dropTree`. Before mutation, snapshot
    the original base radius and topology. A tree is established when its base
@@ -177,8 +179,8 @@ fall through to DT network destruction for a persisted managed body.
    and leaves at the cut and every destruction-data position (DT's
    `onDestroyedByPlayer` returns false, so the chopped block is still there).
    Do **not** place the chopped standing block into the SubLevel — it was
-   harvested; drop one primitive log at the cut. A standing chop whose only
-   wood is the cut is harvested in place (one log, leaves broken, shells
+   harvested; pay its actual grown volume, including loot multipliers. A standing chop whose only
+   wood is the cut is harvested in place (volume loot, leaves broken, shells
    cleared) and must not spawn `falling_tree`.
 4. Place DT branch states, not vanilla logs. After each thick core
    (`radius > 8`), call `setRadius` so trunk shells exist and are included
@@ -234,7 +236,7 @@ On standing trees, mechanical saws (including Aeronautics-mounted saws) use
 Create's tree queue and drop callbacks with grown-volume loot and radius-scaled speed. A mechanical
 drill uses that same fallen-body chop, and on a standing
 trunk or shell it calls DT `futureBreak`, so the crown converts to a SubLevel
-and the cut pays one log.
+and the cut pays its grown volume.
 
 ### The grown-volume budget
 
@@ -244,17 +246,21 @@ radius 6, mega spruce cores reach 24. DT's own `radius² × 64` rule pays a
 seven-tall birch trunk two logs. Loot here normalises to the tree instead.
 
 - **Block volume** (`WoodYield.volumeForRadius(radius, baseRadius)`):
-  `unit = clamp(baseRadius, 4, 8)`; volume is `4096 × max(radius / unit,
-  (radius / 8)²)`. The thickest block of a grown tree is one log. Below the
-  unit a block pays linearly with radius, so height drives thin species. Above
-  radius 8 a block pays by cross-section, so a mega core is several logs. A
-  radius-1 oak twig is a small fraction of a log. Base radius is the standing tree's
+  `unit = clamp(baseRadius, 4, 8)`; volume is `round(4096 × (radius / unit)²)`.
+  The thickest block of a grown tree up to radius 8 is one log. Below the
+  unit a block pays by cross-sectional area. Above
+  radius 8 a block pays by cross-section, so a mega core is several logs. Twigs (pre-strip radius 1-3) add no log volume: each rolls a 10% chance of one stick instead.
+  Base radius is the standing tree's
   base as snapshotted at the fell, so a tip chop still normalises to the full
-  tree; saplings clamp to 4 and pay less per block.
-- At conversion, each body snapshots that volume per branch-block type over the
-  wood placed in it, scaled once by DT's harvest multiplier and the family
-  loot-volume multiplier (`DtIntegration.lootVolumeScale`). That is the body's
-  **unpaid volume**. Trunk shells add nothing; the core's radius already
+  tree; log-sized branches clamp their unit to at least 4.
+- Add any saved rooted-tree fractional credit to the cut's volume, then to each
+  independently assembled body's volume. Each piece receives only whole-log
+  entitlements per branch type (`FellingBudget`). The cut pays its entitlement;
+  bodies store theirs as **unpaid volume**. Save the remaining fractional credit
+  and tree unit in per-level `StandingTreeYield` data while the base remains rooted.
+  Remove that entry after the final standing cut. All volume is scaled once by
+  DT's harvest multiplier and the family loot-volume multiplier
+  (`DtIntegration.lootVolumeScale`). Trunk shells add nothing; the core's radius already
   measures the whole cross-section.
 - On every wood break (mine or snap), `credit = unpaid − volume still standing`.
   Pay `credit / 4096` whole logs. The sub-log remainder stays owed, so a later
@@ -269,15 +275,16 @@ seven-tall birch trunk two logs. Loot here normalises to the tree instead.
   is measured at its pre-strip radius (`DtIntegration.yieldRadius`), so
   stripping never turns a log into sticks. Shell ownership DT dropped while
   shrinking a thick core is forgotten on the body.
-- A split divides unpaid volume in proportion to the wood volume that moves.
+- A split divides whole-log entitlements in proportion to the wood volume that moves.
+  Fractional credit stays with the source so independent rounding cannot lose a log.
   Sable-initiated splits do the same through `FallenTreeRegistry`.
 - Reload restores the budget from user data; bodies saved before the budget
   existed owe exactly the wood still standing in the plot.
 
 Outcomes: a young birch whose placed wood is under 4096 pays no logs. A
-grown birch with base 6 and trunk 6,5,5,4,4,3,3 pays five birch logs (DT's
+grown birch with base 6 and trunk 6,5,5,4,4,3,3 pays three birch logs (DT's
 area rule: two). An oak radius-8 block is one log and its trunk 8,7,6,5 pays
-about 3.25 logs. A radius-16 redwood core is four logs from that one block,
+about 2.72 logs of volume. A radius-16 redwood core is four logs from that one block,
 and mining one of its shells breaks the core and pays that same four, never
 eight extra.
 
@@ -291,45 +298,47 @@ eight extra.
 
 ### Mining a limb (`isThinWood`)
 1. Flood-fill connected thin wood, including the mined block.
-2. Remove it, pay the break from the budget, clear unsupported leaves, and split.
+2. Remove it, roll a 10% chance of one family stick per removed twig, clear unsupported leaves, and split.
+   Twig-only cuts do not spend or create log credit. Stripped wood uses its pre-strip radius for loot.
 
-### Chance drops when a block breaks
+### Drops when a block breaks
 
-Logs are the only guaranteed drop. Everything else rolls when that block is
-destroyed or the body collides hard enough to snap it, the same way vanilla
-leaves roll saplings and sticks.
-
-- Each removed branch block rolls the vanilla leaf stick chance (2% with no
-  Fortune, rising with Fortune, 1 or 2 sticks). `fallen_sticks_per_log` scales
-  that chance: 4 is vanilla, 0 is never, 8 is twice as often. The stick item
-  is the one named by that species' branch loot table, so an aether branch
-  drops skyroot sticks.
-- The same break runs the rest of the branch loot table with zero volume, so
-  pools that are not log or stick counts still roll. Golden oak amber is the
-  example: it needs its harvesting tool and Fortune, and it rolls once per
-  broken branch rather than once per log pile.
-- Do not spawn leaf sticks, seeds, saplings, or other foliage when the standing
-  tree converts.
-- When a fallen or unsupported leaf breaks or collides, run its DT
-  `LeavesProperties` loot table with the body's persisted exact species.
-  That pays leaf sticks, fruit, and species extras such as Spectrum pigments,
-  and it can still roll the species seed at DT's own chance. Collision uses
-  an empty tool; manual breaking uses the player's tool. Fortune and the
-  seasonal seed factor still apply to that table.
-- Each fallen tree that has leaves also owes a seed quota, paid only as those
-  leaves break or collide. The quota is at least one of the species seed.
-  A second seed is common and a third is frequent, and a large canopy can add
-  a few more. The first leaves that break or collide pay those seeds, so a
-  partial shatter still drops them, and clearing the crown pays whatever is left.
-  Shears do not pay the quota. A split carries a share of the unpaid seeds
-  with the leaves that move.
+- Small branches (pre-strip radius 1-3) independently roll a 10% chance of one
+  family stick per removed branch, whether mined, sawn, snapped by impact, or
+  removed without support. Fortune does not increase this chance. They never
+  yield logs, saplings, or saved log credit.
+- Log-sized wood contributes grown log volume and never yields its own sticks
+  or saplings. Native branch extras such as golden oak amber still roll once
+  per removed grown branch with its harvesting tool and Fortune.
+- Only physically harvested leaves yield seeds/saplings. Standing conversion
+  does not prepay foliage loot. Manual breaks, impact, hydration, shade, and
+  Create harvesting use the same leaf policy and exact species where known.
+- Dynamic Trees leaves retain their original loot-table seed probabilities,
+  Fortune and seasonal controls. Do not strip and reroll their seed results.
+  Fruiting trees may emit the seed entry in their leaf tables when seed drops
+  were disabled only by DT's implicit fruit-only default. Explicit seed-disable
+  settings and missing seeds remain respected; branch and voluntary drops keep
+  their native eligibility. A full canopy may return none: there is no replacement guarantee.
+  Independent leaf drops accumulate without a per-tree cap of one or two seeds.
+  A sampled yield of 0-1 does not limit later trees to that range.
+- Native leaf extras such as Spectrum pigments and fruit remain; leaf sticks
+  are filtered out, including modded wooden sticks and ordinary leaf blocks outside managed trees.
+  Orphan leaf blocks retain their family/common species,
+  or their native fixed seed when no species can be resolved.
+- Ordinary, non-DT leaves use their native loot tables, chances, quantities,
+  Fortune and tool rules. Replace each sapling registered in DT's native-sapling
+  replacement map with that species' seed, preserving count and component patches.
+  Keep unmapped saplings and other native loot unchanged, except for leaf sticks.
+  Do not reroll ordinary leaves through the DT seed policy, including inside fallen bodies.
+- The old forced seed quota is retired. Legacy pending-seed metadata is read
+  as zero, new bodies store zero, and splits/reloads do not create quotas.
 - Creative removal produces no branch or leaf loot.
 
 On a fallen body, every wood or leaf block shows the guaranteed logs of that
 entire current SubLevel segment, including stripped logs, with their counts.
 Dynamic Trees may still draw the species seed and a stick icon on a branch.
 Those icons have no count, because sticks, saplings, and other extras are
-rolled when the block breaks. The stick icon stays on every standing block of
+resolved when the block breaks. The stick icon stays on every standing block of
 a tree that has wood, including a base whose log volume is exact. Log icons
 are sorted ahead of those other drops, and the icons share one line. A split is its own segment and
 its own budget, so both hints recalculate dynamically after a cut. Creative mode shows
@@ -430,7 +439,11 @@ Standing
 - [ ] Iron/diamond/netherite axes retain proportional tool-tier scaling
 - [ ] Mega spruce trunk mines at configured primitive-log speed
 - [ ] Chopping the base felling-converts to a SubLevel, no `falling_tree`
-- [ ] Chopping a stump tip whose only wood is the cut drops one log, breaks its leaves, and clears its shells, no `falling_tree`
+- [ ] Chopping a stump tip whose only wood is the cut pays its volume, breaks its leaves, and clears its shells, no `falling_tree`
+- [ ] Radius-1 to radius-3 twigs roll a 10% chance of one stick and no log credit; a radius-16 cut pays four logs
+- [ ] Identical trees felled at the base or chopped from the tips inward pay the same total logs
+- [ ] Reload between standing limb cuts preserves fractional wood and the original tree unit
+- [ ] Jade's standing log count agrees with the cut plus the resulting bodies' log entitlements
 - [ ] Chopping a core junction creates one body per disconnected crown branch,
       even when their leaves touch
 - [ ] Crack overlay shows on the top AND the bark sides of a thick core
@@ -450,11 +463,11 @@ Fallen mining
 - [ ] Mining a core removes that core and drops radius-scaled rigid-wood loot
 - [ ] A grown birch body pays the same log count however it is mined, and about one log per trunk block
 - [ ] Stripping a fallen radius-8 oak block then mining it drops one stripped oak log, not oak or sticks
-- [ ] A young birch under 4096 volume pays no logs; broken branches may roll sticks
+- [ ] A young birch with only twigs pays sticks; no twig volume becomes logs
 - [ ] A radius-16 core pays four logs; mining one of its shells pays that same four
 - [ ] Mining a twig off a big body pays no log; the log arrives once enough wood has left
 - [ ] Jade on a fallen body lists logs only, and the count matches on every block of that segment
-- [ ] Breaking or colliding a tree's leaves drops at least one of its seeds, commonly more, plus any leaf-table extra (Spectrum pigment)
+- [ ] Leaves roll seeds at the same chance on manual/impact/decay paths, preserve Spectrum pigments, and never drop sticks
 - [ ] Reload keeps the unpaid budget, so a half-mined body finishes with the same total
 - [ ] Leaves drop exact-species DT seeds/saplings only when physically broken
 - [ ] Remaining equal-thickness trunk becomes its own SubLevel

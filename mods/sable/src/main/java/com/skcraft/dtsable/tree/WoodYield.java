@@ -1,60 +1,32 @@
 package com.skcraft.dtsable.tree;
 
 /**
- * Pays fallen wood from the volume Dynamic Trees grew for it.
+ * Volume accounting for log-sized wood. Twigs pay sticks outside this budget.
  *
  * A body carries one unpaid volume per branch-block type, normalised to the tree's base
  * radius (see {@link #volumeForRadius(int, int)}). Wood that leaves the body
- * becomes credit; whole logs are paid from credit as soon as it holds one, and sticks
- * are paid only from the part of the unpaid volume that can never complete another log.
- * Over the life of a body this pays exactly {@code floor(total / 4096)} logs and
- * {@code (total % 4096) / stickCost} sticks of its normalised volume.
+ * becomes credit; whole logs are paid from credit as soon as it holds one.
+ * Sub-log volume stays unpaid; it never becomes sticks or consumes a future log.
  */
 public final class WoodYield {
     public static final int FULL_LOG_VOLUME = 4_096;
-    /** DT's own rate: its branch loot table turns every 512 of sub-log volume into one stick. */
-    public static final int DT_STICKS_PER_LOG = 8;
-    public static final int STICK_VOLUME = FULL_LOG_VOLUME / DT_STICKS_PER_LOG;
-    /**
-     * Vanilla leaf loot chances for 1–2 sticks, indexed by Fortune. A broken branch uses the
-     * same table. Config value 4 is this rate; 0 never drops; 8 is twice as often.
-     */
-    private static final float[] VANILLA_STICK_CHANCES = {0.02F, 0.022222223F, 0.025F, 0.033333335F, 0.1F};
 
     private WoodYield() {}
 
-    /**
-     * Items owed now, and the volume still owed to the body afterwards. {@link #paidVolume()} is in
-     * DT loot units, where a stick is always 512, whatever it cost the budget.
-     */
-    public record Payment(int logs, int sticks, int remainingUnpaid) {
+    /** Whole logs paid now and the volume still owed to the body afterwards. */
+    public record Payment(int logs, int remainingUnpaid) {
         public int paidVolume() {
-            return logs * FULL_LOG_VOLUME + sticks * STICK_VOLUME;
+            return logs * FULL_LOG_VOLUME;
         }
     }
 
-    /**
-     * Budget one stick consumes. Fewer sticks per log means each stick eats more of the sub-log
-     * remainder; zero means no sticks at all and the remainder is simply lost.
-     */
-    public static int stickCost(int sticksPerLog) {
-        if (sticksPerLog <= 0) return Integer.MAX_VALUE;
-        return FULL_LOG_VOLUME / Math.min(sticksPerLog, DT_STICKS_PER_LOG);
+    public static boolean isTwig(int radius) {
+        return radius > 0 && radius < WoodThickness.THRESHOLD;
     }
 
-    /**
-     * Chance that one branch block drops sticks when it is destroyed or collides.
-     * Matches vanilla leaf sticks at {@code sticksPerLog == 4}.
-     */
-    public static float branchStickChance(int fortune, int sticksPerLog) {
-        if (sticksPerLog <= 0) return 0F;
-        int step = Math.clamp(fortune, 0, VANILLA_STICK_CHANCES.length - 1);
-        return Math.min(1F, VANILLA_STICK_CHANCES[step] * sticksPerLog / 4F);
-    }
-
-    /** {@code roll} is in {@code [0, 1)}. */
-    public static boolean branchDropsStick(float roll, int fortune, int sticksPerLog) {
-        return roll < branchStickChance(fortune, sticksPerLog);
+    /** Twigs yield sticks directly, so their wood never accumulates into log credit. */
+    public static int logVolumeForRadius(int radius, int baseRadius) {
+        return isTwig(radius) ? 0 : volumeForRadius(radius, baseRadius);
     }
 
     /** Thinnest base radius that still counts as a grown trunk for normalisation. */
@@ -92,25 +64,19 @@ public final class WoodYield {
      * @param remainingVolume scaled volume of this branch type still standing in the body after the break
      */
     public static Payment pay(int unpaid, int remainingVolume) {
-        return pay(unpaid, remainingVolume, STICK_VOLUME);
-    }
-
-    /** @param stickCost budget volume one stick consumes, from {@link #stickCost(int)} */
-    public static Payment pay(int unpaid, int remainingVolume, int stickCost) {
         int owed = Math.max(0, unpaid);
         int credit = Math.max(0, owed - Math.max(0, remainingVolume));
         int logs = credit / FULL_LOG_VOLUME;
-        int afterLogs = owed - logs * FULL_LOG_VOLUME;
-        int creditLeft = credit - logs * FULL_LOG_VOLUME;
-        int sticks = stickCost > FULL_LOG_VOLUME ? 0
-                : Math.min(creditLeft / stickCost, (afterLogs % FULL_LOG_VOLUME) / stickCost);
-        return new Payment(logs, sticks, afterLogs - sticks * stickCost);
+        return new Payment(logs, owed - logs * FULL_LOG_VOLUME);
     }
 
-    /** Volume that follows wood moving to a new body when one splits. */
+    /** Whole-log entitlement that follows wood to a split body, without losing a log to independent rounding. */
     public static int splitShare(int unpaid, int movedVolume, int totalRemainingVolume) {
         if (unpaid <= 0 || movedVolume <= 0) return 0;
         if (movedVolume >= totalRemainingVolume) return unpaid;
-        return (int) ((long) unpaid * movedVolume / totalRemainingVolume);
+        // Splitting fractional debts independently would round down a log in each body.
+        // Move whole-log entitlements; leave the fractional credit with the source.
+        return (int) ((long) (unpaid / FULL_LOG_VOLUME) * movedVolume / totalRemainingVolume)
+                * FULL_LOG_VOLUME;
     }
 }

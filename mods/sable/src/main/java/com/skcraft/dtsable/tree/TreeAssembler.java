@@ -55,7 +55,7 @@ public final class TreeAssembler {
         // are plot-local storage, not standing-world coordinates, and must never recurse.
         if (Sable.HELPER.getContaining(level, plan.cutPos()) != null) return null;
         // The chopped block is excluded from the body. A tip with nothing above it is still a fell:
-        // harvest that log in place instead of letting DT spawn a falling tree.
+        // harvest its actual volume in place instead of letting DT spawn a falling tree.
         if (plan.branches().isEmpty()) {
             return DtIntegration.mutateWithoutNetworkDestroy(() -> harvestCut(level, player, plan, drops));
         }
@@ -71,12 +71,12 @@ public final class TreeAssembler {
         }
     }
 
-    /** One log, the cut's leaves, and its trunk shells. No body and no topple. */
+    /** The cut's volume, leaves, and trunk shells. No body and no topple. */
     private static UUID harvestCut(ServerLevel level, Player player, FelledTreePlan plan,
                                    BiConsumer<BlockPos, ItemStack> drops) {
         BlockPos cut = plan.cutPos();
-        BlockState cutState = level.getBlockState(cut);
-        if (player == null || !player.isCreative()) spawnDrops(level, cut, plan.cutDrops(), drops);
+        BlockState cutState = plan.cutBranch() == null ? level.getBlockState(cut) : plan.cutBranch().state();
+        FellingBudget.Allocation budget = allocate(level, plan, List.of());
         for (FelledTreePlan.Node leaf : plan.leaves()) {
             if (drops == null) TreeHarvest.breakStandingLeaf(level, leaf.pos());
             else TreeHarvest.breakStandingLeaf(level, leaf.pos(), drops);
@@ -91,6 +91,8 @@ public final class TreeAssembler {
             }
         }
         level.setBlock(cut, Blocks.AIR.defaultBlockState(), HARVEST_FLAGS);
+        StandingTreeYield.commit(level, plan.yieldSnapshot(), budget.remainder());
+        dropCut(level, player, plan, budget.pieces().getFirst(), drops);
         return HARVESTED_CUT;
     }
 
@@ -104,12 +106,14 @@ public final class TreeAssembler {
         List<TreeAssemblyPartition.Component<BlockPos>> components = TreeAssemblyPartition.partition(
                 branches.keySet(), leaves.keySet(), TreeAssembler::neighbors);
         if (components.isEmpty()) throw new IllegalStateException("empty fell body");
+        FellingBudget.Allocation budget = allocate(level, plan, components);
 
         List<ServerSubLevel> created = new ArrayList<>();
         List<FallenTreeBody> bodies = new ArrayList<>();
         try {
-            for (TreeAssemblyPartition.Component<BlockPos> component : components) {
-                FallenTreeBody body = assembleComponent(level, plan, component, branches, leaves, created);
+            for (int i = 0; i < components.size(); i++) {
+                FallenTreeBody body = assembleComponent(level, plan, components.get(i), branches, leaves, created,
+                        budget.pieces().get(i + 1));
                 bodies.add(body);
                 FallenTreeRegistry.register(level, body);
             }
@@ -124,7 +128,8 @@ public final class TreeAssembler {
         }
 
         for (FallenTreeBody body : bodies) FallenTreeRegistry.scheduleTopple(body, plan.cutPos(), player);
-        spawnDrops(level, plan.cutPos(), plan.cutDrops(), drops);
+        StandingTreeYield.commit(level, plan.yieldSnapshot(), budget.remainder());
+        dropCut(level, player, plan, budget.pieces().getFirst(), drops);
         DtSable.LOGGER.info("Converted Dynamic Tree at {} to {} Sable bodies ({} branches, {} leaves)",
                 plan.cutPos(), bodies.size(), plan.branches().size(), plan.leaves().size());
         return bodies.getFirst().id();
@@ -134,13 +139,12 @@ public final class TreeAssembler {
                                                      TreeAssemblyPartition.Component<BlockPos> component,
                                                      Map<BlockPos, FelledTreePlan.Node> branches,
                                                      Map<BlockPos, FelledTreePlan.Node> leaves,
-                                                     List<ServerSubLevel> created) {
+                                                     List<ServerSubLevel> created, Map<Integer, Integer> budget) {
         List<BlockPos> placed = new ArrayList<>();
         Set<BlockPos> worldWood = new HashSet<>();
         Set<BlockPos> worldLeaves = new HashSet<>();
         Map<BlockPos, BlockPos> worldShellOwners = new HashMap<>();
-        Map<Integer, Integer> unpaidVolume = new HashMap<>();
-        double lootScale = DtIntegration.lootVolumeScale(plan.species());
+        Map<Integer, Integer> unpaidVolume = new HashMap<>(budget);
         boolean unstrippedCore = false;
         for (BlockPos pos : component.wood()) {
             FelledTreePlan.Node node = branches.get(pos);
@@ -149,7 +153,6 @@ public final class TreeAssembler {
             level.setBlock(node.pos(), node.state(), FLAGS);
             placed.add(node.pos());
             worldWood.add(node.pos());
-            WoodBudget.add(unpaidVolume, node.state(), node.radius(), plan.baseRadius(), lootScale);
             if (DtIntegration.yieldRadius(node.state(), node.radius()) >= WoodThickness.THRESHOLD
                     && !DtIntegration.isStrippedBranch(node.state())) {
                 unstrippedCore = true;
@@ -185,11 +188,47 @@ public final class TreeAssembler {
         if (subLevel == null || subLevel.isRemoved()) throw new IllegalStateException("Sable assembly failed");
         created.add(subLevel);
         BlockPos plotAnchor = subLevel.getPlot().getCenterBlock();
-        int pendingSeeds = SeedYield.roll(worldLeaves.size(), () -> level.getRandom().nextFloat());
         return new FallenTreeBody(subLevel.getUniqueId(), level.dimension(), plan.species(),
                 plan.baseRadius(), plan.establishedTree(),
                 translate(worldWood, anchor, plotAnchor), translate(worldLeaves, anchor, plotAnchor),
-                translateOwners(worldShellOwners, anchor, plotAnchor), unpaidVolume, pendingSeeds);
+                translateOwners(worldShellOwners, anchor, plotAnchor), unpaidVolume, 0);
+    }
+
+    static FellingBudget.Allocation allocate(ServerLevel level, FelledTreePlan plan,
+                                                      List<TreeAssemblyPartition.Component<BlockPos>> components) {
+        double scale = DtIntegration.lootVolumeScale(plan.species());
+        Map<Integer, Integer> cut = new HashMap<>();
+        if (plan.cutBranch() != null) {
+            var node = plan.cutBranch();
+            WoodBudget.add(cut, node.state(), node.radius(), plan.baseRadius(), scale);
+        }
+        List<Map<Integer, Integer>> pieces = new ArrayList<>();
+        pieces.add(cut);
+        Map<BlockPos, FelledTreePlan.Node> nodes = new HashMap<>();
+        plan.branches().forEach(node -> nodes.put(node.pos(), node));
+        for (var component : components) {
+            Map<Integer, Integer> volume = new HashMap<>();
+            for (BlockPos pos : component.wood()) {
+                var node = nodes.get(pos);
+                WoodBudget.add(volume, node.state(), node.radius(), plan.baseRadius(), scale);
+            }
+            pieces.add(volume);
+        }
+        return FellingBudget.allocate(StandingTreeYield.remainder(level, plan.yieldSnapshot()), pieces);
+    }
+
+    private static void dropCut(ServerLevel level, Player player, FelledTreePlan plan,
+                                 Map<Integer, Integer> paid, BiConsumer<BlockPos, ItemStack> drops) {
+        if (player != null && player.isCreative()) return;
+        ItemStack tool = player == null ? ItemStack.EMPTY : player.getMainHandItem();
+        List<ItemStack> stacks = new ArrayList<>();
+        paid.forEach((index, volume) -> stacks.addAll(
+                DtIntegration.branchDrops(level, plan.species(), index, volume, tool)));
+        spawnDrops(level, plan.cutPos(), stacks, drops);
+        if (plan.cutBranch() != null) {
+            TreeHarvest.dropBranchExtras(level, plan.species(), plan.cutPos(), plan.cutBranch().state(), player,
+                    drops == null ? (at, stack) -> Block.popResource(level, at, stack) : drops);
+        }
     }
 
     private static Iterable<BlockPos> neighbors(BlockPos pos) {

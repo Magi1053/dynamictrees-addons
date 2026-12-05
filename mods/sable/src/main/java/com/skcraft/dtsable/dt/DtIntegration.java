@@ -14,10 +14,12 @@ import com.dtteam.dynamictrees.systems.nodemapper.NetVolumeNode;
 import com.dtteam.dynamictrees.tree.family.Family;
 import com.dtteam.dynamictrees.tree.species.Species;
 import com.skcraft.dtsable.mixin.ThickBranchRadiusAccessor;
+import com.skcraft.dtsable.tree.LeafDrops;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
@@ -112,7 +114,7 @@ public final class DtIntegration {
     public static List<ItemStack> branchDrops(ServerLevel level, Species species, int branchIndex, int volume,
                                               ItemStack tool) {
         Family family = species.getFamily();
-        if (volume <= 0 || branchIndex < 0 || branchIndex >= family.getNumberOfValidBranchBlocks()) return List.of();
+        if (volume < 0 || branchIndex < 0 || branchIndex >= family.getNumberOfValidBranchBlocks()) return List.of();
         BranchBlock branch = family.getValidBranchBlock(branchIndex);
         LootTable table = branch.getLootTable(level.getServer().reloadableRegistries(), species);
         LootParams params = new LootParams.Builder(level)
@@ -120,7 +122,15 @@ public final class DtIntegration {
                 .withParameter(DTLootContextParams.SPECIES, species)
                 .withParameter(DTLootContextParams.VOLUME, volume)
                 .create(DTLootParameterSets.BRANCHES);
-        return table.getRandomItems(params);
+        return table.getRandomItems(params).stream()
+                .filter(stack -> !LeafDrops.isSeed(stack) && !LeafDrops.isStick(stack, species))
+                .filter(stack -> isLog(stack, family) == (volume > 0)).toList();
+    }
+
+    private static boolean isLog(ItemStack stack, Family family) {
+        return stack.is(ItemTags.LOGS)
+                || family.getPrimitiveLog().map(block -> stack.is(block.asItem())).orElse(false)
+                || family.getPrimitiveStrippedLog().map(block -> stack.is(block.asItem())).orElse(false);
     }
 
     public static Species species(BranchDestructionData data) { return data.species; }

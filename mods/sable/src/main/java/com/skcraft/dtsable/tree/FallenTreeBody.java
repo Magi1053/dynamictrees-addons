@@ -13,8 +13,9 @@ import java.util.UUID;
  * Authoritative ownership metadata for one managed Sable tree body.
  *
  * {@code unpaidVolume} is the scaled DT branch volume still owed per branch-block index.
- * It starts as the grown volume of the wood placed in the body and shrinks as logs are paid.
- * {@code pendingSeeds} is the species seeds still owed, paid as leaves break or collide.
+ * New bodies receive whole-log shares of the standing tree's volume; fractional credit stays
+ * rooted. The debt shrinks as logs are paid and is conserved when bodies split.
+ * {@code pendingSeeds} is a retired quota retained for constructor/save compatibility; it is never paid.
  */
 public record FallenTreeBody(
         UUID id,

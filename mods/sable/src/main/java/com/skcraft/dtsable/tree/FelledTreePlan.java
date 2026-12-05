@@ -5,8 +5,6 @@ import com.dtteam.dynamictrees.tree.species.Species;
 import com.skcraft.dtsable.dt.DtIntegration;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 
 import java.util.ArrayList;
@@ -22,7 +20,8 @@ public record FelledTreePlan(
         boolean establishedTree,
         List<Node> branches,
         List<Node> leaves,
-        List<ItemStack> cutDrops,
+        Node cutBranch,
+        StandingTreeSnapshot yieldSnapshot,
         Set<BlockPos> sourcePositions,
         int estimatedBlocks) {
 
@@ -34,29 +33,24 @@ public record FelledTreePlan(
         List<Node> leaves = new ArrayList<>();
         Set<BlockPos> used = new HashSet<>();
         Set<BlockPos> source = new HashSet<>();
-        BlockPos base = DtIntegration.basePos(data);
-        BlockState baseState = base == null ? null : level.getBlockState(base);
-        int baseRadius = baseState == null ? 0 : DtIntegration.yieldRadius(baseState, DtIntegration.radius(baseState));
-        int fallbackRadius = 0;
+        StandingTreeSnapshot snapshot = StandingTreeYield.snapshot(data);
+        int baseRadius = snapshot == null ? WoodThickness.PRIMARY : StandingTreeYield.baseRadius(level, snapshot);
         used.add(cut);
         source.add(cut);
         int shells = 0;
-        BlockState cutBranch = null;
+        Node cutBranch = null;
         for (int i = 0; i < DtIntegration.branchCount(data); i++) {
             BlockPos pos = DtIntegration.branchPos(data, i);
             source.add(pos);
             BlockState state = DtIntegration.branchState(data, i);
             int radius = DtIntegration.branchRadius(data, i);
             if (pos.equals(cut)) {
-                if (state != null && !state.isAir()) cutBranch = state;
+                if (state != null && !state.isAir() && radius > 0)
+                    cutBranch = new Node(pos.immutable(), state, radius);
                 continue;
             }
             if (!used.add(pos)) continue;
             if (state == null || state.isAir() || radius <= 0) continue;
-            // A tree stripped while standing lost one radius per block; normalise to what it grew.
-            int grownRadius = DtIntegration.yieldRadius(state, radius);
-            fallbackRadius = Math.max(fallbackRadius, grownRadius);
-            if (pos.equals(base)) baseRadius = grownRadius;
             branches.add(new Node(pos.immutable(), state, radius));
             if (radius > WoodThickness.PRIMARY) shells += 8;
         }
@@ -68,16 +62,12 @@ public record FelledTreePlan(
             if (state != null && !state.isAir()) leaves.add(new Node(pos.immutable(), state, 0));
         }
 
-        List<ItemStack> cutDrops = List.of(new ItemStack(cutBranch == null
-                ? DtIntegration.primitiveLog(data)
-                : DtIntegration.primitiveLog(cutBranch, DtIntegration.species(data))));
-        baseRadius = Math.max(baseRadius, fallbackRadius);
         boolean establishedTree = isEstablishedTree(baseRadius,
                 Math.max(DtIntegration.branchCount(data), DtIntegration.trunkHeight(data)),
                 DtIntegration.endpointCount(data));
         return new FelledTreePlan(cut.immutable(), DtIntegration.species(data), baseRadius, establishedTree,
                 List.copyOf(branches),
-                List.copyOf(leaves), copy(cutDrops), Set.copyOf(source),
+                List.copyOf(leaves), cutBranch, snapshot, Set.copyOf(source),
                 branches.size() + leaves.size() + shells);
     }
 
@@ -94,7 +84,4 @@ public record FelledTreePlan(
         return !positions.contains(cutPos);
     }
 
-    private static List<ItemStack> copy(List<ItemStack> input) {
-        return input.stream().filter(stack -> !stack.isEmpty()).map(ItemStack::copy).toList();
-    }
 }

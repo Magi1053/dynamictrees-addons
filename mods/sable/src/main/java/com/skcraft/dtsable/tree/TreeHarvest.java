@@ -3,7 +3,6 @@ package com.skcraft.dtsable.tree;
 import com.dtteam.dynamictrees.block.leaves.DynamicLeavesBlock;
 import com.dtteam.dynamictrees.tree.species.Species;
 import com.skcraft.dtsable.dt.DtIntegration;
-import com.skcraft.dtsable.dt.DtSableConfig;
 import dev.ryanhcode.sable.api.SubLevelAssemblyHelper;
 import dev.ryanhcode.sable.api.sublevel.SubLevelContainer;
 import dev.ryanhcode.sable.companion.math.BoundingBox3i;
@@ -11,18 +10,11 @@ import dev.ryanhcode.sable.sublevel.ServerSubLevel;
 import dev.ryanhcode.sable.sublevel.storage.SubLevelRemovalReason;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.neoforged.neoforge.common.ItemAbilities;
-import net.minecraft.world.item.enchantment.Enchantment;
-import net.minecraft.world.item.enchantment.EnchantmentHelper;
-import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.level.block.Block;
@@ -79,8 +71,7 @@ public final class TreeHarvest {
         if (body == null) return List.of();
         BlockPos core = body.shellOwners().getOrDefault(pos, pos);
         if (!body.wood().contains(core) && !body.leaves().contains(pos)) return List.of();
-        Map<Integer, Integer> paid = WoodBudget.pay(body.unpaidVolume(), Map.of(), new HashMap<>(),
-                WoodYield.stickCost(0));
+        Map<Integer, Integer> paid = WoodBudget.pay(body.unpaidVolume(), Map.of(), new HashMap<>());
         return merge(woodDrops(level, body, paid, ItemStack.EMPTY));
     }
 
@@ -95,14 +86,13 @@ public final class TreeHarvest {
         FallenTreeBody body = preview.body();
         BlockPos pos = preview.pos();
         return DtIntegration.mutateWithoutNetworkDestroy(() -> {
-            int pending = body.pendingSeeds() - dropLeaves(level, preview.removedLeaves(), body, player, drops);
-            pending = splitSecondaryComponents(level, body, preview.components(), preview.removedLeaves(),
-                    preview.splitBudgets(), pending);
+            dropLeaves(level, preview.removedLeaves(), body, player, drops);
+            splitSecondaryComponents(level, body, preview.components(), preview.removedLeaves(), preview.splitBudgets());
             dropHarvest(level, body, pos, preview.paidVolume(), player, drops);
-            dropBranchChances(level, body, preview.removedWood(), player, drops);
+            dropBranchExtras(level, body, preview.removedWood(), player, drops);
             playBreakSound(level, pos, preview.selected());
             removeOwned(level, body, preview.removedWood(), preview.removedLeaves());
-            updateSourceBody(level, body, preview.components(), preview.removedLeaves(), preview.unpaidVolume(), pending);
+            updateSourceBody(level, body, preview.components(), preview.removedLeaves(), preview.unpaidVolume());
             return true;
         });
     }
@@ -150,8 +140,16 @@ public final class TreeHarvest {
         double lootScale = DtIntegration.lootVolumeScale(body.species());
         Map<Integer, Integer> remainingVolume = WoodBudget.measure(level, remainingWood, body.baseRadius(), lootScale);
         Map<Integer, Integer> unpaid = new HashMap<>();
-        Map<Integer, Integer> paid = WoodBudget.pay(body.unpaidVolume(), remainingVolume, unpaid,
-                WoodYield.stickCost(0));
+        boolean removedLogWood = removedWood.stream().anyMatch(at -> {
+            BlockState state = level.getBlockState(at);
+            return !WoodYield.isTwig(DtIntegration.yieldRadius(state, WoodThickness.radius(state)));
+        });
+        Map<Integer, Integer> paid;
+        if (removedLogWood) paid = WoodBudget.pay(body.unpaidVolume(), remainingVolume, unpaid);
+        else {
+            paid = Map.of();
+            unpaid.putAll(body.unpaidVolume());
+        }
         List<Map<Integer, Integer>> splitBudgets = new ArrayList<>();
         for (int i = 1; i < components.size(); i++) {
             Map<Integer, Integer> moved = WoodBudget.measure(level, components.get(i), body.baseRadius(), lootScale);
@@ -222,15 +220,14 @@ public final class TreeHarvest {
         BlockState state = level.getBlockState(pos);
         if (!WoodThickness.isAutoBreakable(state)) return false;
         if (DtIntegration.isLeaves(state)) {
-            int dropped = DtIntegration.mutateWithoutNetworkDestroy(() -> {
-                int paid = dropLeaves(level, Set.of(pos), body, player, drops);
+            DtIntegration.mutateWithoutNetworkDestroy(() -> {
+                dropLeaves(level, Set.of(pos), body, player, drops);
                 playBreakSound(level, pos, state);
                 level.setBlock(pos, Blocks.AIR.defaultBlockState(), FLAGS);
-                return paid;
             });
             Set<BlockPos> leaves = new HashSet<>(body.leaves());
             leaves.remove(pos);
-            FallenTreeRegistry.register(level, body.withLeaves(leaves).withPendingSeeds(body.pendingSeeds() - dropped));
+            FallenTreeRegistry.register(level, body.withLeaves(leaves).withPendingSeeds(0));
             return true;
         }
         return breakAt(level, pos, null, true, drops);
@@ -243,7 +240,7 @@ public final class TreeHarvest {
     public static boolean breakStandingLeaf(ServerLevel level, BlockPos pos, BiConsumer<BlockPos, ItemStack> drops) {
         BlockState state = level.getBlockState(pos);
         if (!DtIntegration.isLeaves(state) || FallenTreeRegistry.find(level, pos).isPresent()) return false;
-        for (ItemStack drop : Block.getDrops(state, level, pos, null, null, ItemStack.EMPTY)) {
+        for (ItemStack drop : LeafDrops.ordinary(Block.getDrops(state, level, pos, null, null, ItemStack.EMPTY))) {
             drops.accept(pos, drop);
         }
         playBreakSound(level, pos, state);
@@ -256,14 +253,12 @@ public final class TreeHarvest {
                 (sound.getVolume() + 1.0F) / 2.0F, sound.getPitch() * 0.8F);
     }
 
-    private static int splitSecondaryComponents(ServerLevel level, FallenTreeBody source,
+    private static void splitSecondaryComponents(ServerLevel level, FallenTreeBody source,
                                                 List<Set<BlockPos>> components, Set<BlockPos> removedLeaves,
-                                                List<Map<Integer, Integer>> splitBudgets, int pendingSeeds) {
-        if (components.size() <= 1) return pendingSeeds;
+                                                List<Map<Integer, Integer>> splitBudgets) {
+        if (components.size() <= 1) return;
         Set<BlockPos> availableLeaves = new HashSet<>(source.leaves());
         availableLeaves.removeAll(removedLeaves);
-        int poolLeaves = availableLeaves.size();
-        int poolSeeds = pendingSeeds;
         for (int i = 1; i < components.size(); i++) {
             Set<BlockPos> wood = components.get(i);
             Map<Integer, Integer> budget = splitBudgets.get(i - 1);
@@ -278,18 +273,14 @@ public final class TreeHarvest {
             BlockPos anchor = wood.iterator().next();
             BoundingBox3i bounds = BoundingBox3i.from(moving);
             if (bounds == null) continue;
-            int movedSeeds = SeedYield.take(poolSeeds, poolLeaves, leaves.size(), () -> level.getRandom().nextFloat());
-            poolSeeds -= movedSeeds;
-            poolLeaves = Math.max(0, poolLeaves - leaves.size());
             ServerSubLevel split = SubLevelAssemblyHelper.assembleBlocks(level, anchor, moving, bounds.expand(1, 1, 1));
             if (split == null || split.isRemoved()) throw new IllegalStateException("Sable split failed");
             BlockPos destination = split.getPlot().getCenterBlock();
             FallenTreeBody splitBody = source.child(split.getUniqueId(),
                     translate(wood, anchor, destination), translate(leaves, anchor, destination),
-                    translateOwners(shells, anchor, destination), budget, movedSeeds);
+                    translateOwners(shells, anchor, destination), budget, 0);
             FallenTreeRegistry.register(level, splitBody);
         }
-        return poolSeeds;
     }
 
     private static void removeOwned(ServerLevel level, FallenTreeBody body, Set<BlockPos> wood, Set<BlockPos> leaves) {
@@ -300,8 +291,7 @@ public final class TreeHarvest {
     }
 
     private static void updateSourceBody(ServerLevel level, FallenTreeBody old, List<Set<BlockPos>> components,
-                                         Set<BlockPos> removedLeaves, Map<Integer, Integer> unpaidVolume,
-                                         int pendingSeeds) {
+                                         Set<BlockPos> removedLeaves, Map<Integer, Integer> unpaidVolume) {
         if (components.isEmpty()) {
             ServerSubLevel source = FallenTreeRegistry.subLevel(level, old.id());
             if (source != null) {
@@ -315,7 +305,7 @@ public final class TreeHarvest {
         Map<BlockPos, BlockPos> shells = new HashMap<>();
         old.shellOwners().forEach((shell, core) -> { if (largest.contains(core)) shells.put(shell, core); });
         FallenTreeRegistry.register(level, old.withBlocks(largest, leaves, shells, unpaidVolume)
-                .withPendingSeeds(pendingSeeds));
+                .withPendingSeeds(0));
     }
 
     private static Set<BlockPos> unsupportedThinWood(ServerLevel level, Set<BlockPos> remainingWood) {
@@ -381,87 +371,56 @@ public final class TreeHarvest {
         return drops;
     }
 
-    /**
-     * Each removed branch rolls sticks the way a vanilla leaf does, and any other non-log pool
-     * on that species' branch loot table (golden amber, and similar). The stick item is whatever
-     * the species table names, so skyroot sticks stay skyroot sticks.
-     */
-    private static void dropBranchChances(ServerLevel level, FallenTreeBody body, Set<BlockPos> wood,
+    /** Twigs roll one stick; grown wood may roll its species' non-log extras. */
+    private static void dropBranchExtras(ServerLevel level, FallenTreeBody body, Set<BlockPos> wood,
                                           Player player, BiConsumer<BlockPos, ItemStack> drops) {
         if (player != null && player.isCreative()) return;
         ItemStack tool = player == null ? ItemStack.EMPTY : player.getMainHandItem();
-        int fortune = fortuneLevel(level, tool);
-        int rate = DtSableConfig.fallenSticksPerLog();
         for (BlockPos pos : wood) {
             BlockState state = level.getBlockState(pos);
-            int index = DtIntegration.branchIndex(state);
-            if (index < 0) continue;
-            if (WoodYield.branchDropsStick(level.getRandom().nextFloat(), fortune, rate)) {
-                Item stick = stickItem(level, body, index);
-                if (stick != null) {
-                    drops.accept(pos, new ItemStack(stick, 1 + level.getRandom().nextInt(2)));
-                }
-            }
-            for (ItemStack extra : DtIntegration.branchDrops(level, body.species(), index, 0, tool)) {
-                if (!extra.isEmpty()) drops.accept(pos, extra);
-            }
+            dropBranchExtras(level, body.species(), pos, state, tool, drops);
         }
     }
 
-    /** The item the species branch table calls a stick. One probe per branch type per break. */
-    private static Item stickItem(ServerLevel level, FallenTreeBody body, int index) {
-        for (ItemStack stack : DtIntegration.branchDrops(level, body.species(), index, WoodYield.STICK_VOLUME, ItemStack.EMPTY)) {
-            if (!stack.isEmpty()) return stack.getItem();
+    /** A standing cut uses the same branch loot policy as a branch removed from a fallen body. */
+    public static void dropBranchExtras(ServerLevel level, Species species, BlockPos pos, BlockState state,
+                                          Player player, BiConsumer<BlockPos, ItemStack> drops) {
+        if (player != null && player.isCreative()) return;
+        ItemStack tool = player == null ? ItemStack.EMPTY : player.getMainHandItem();
+        dropBranchExtras(level, species, pos, state, tool, drops);
+    }
+
+    public static void dropBranchExtras(ServerLevel level, Species species, BlockPos pos, BlockState state,
+                                           ItemStack tool,
+                                           BiConsumer<BlockPos, ItemStack> drops) {
+        int index = DtIntegration.branchIndex(state);
+        if (index < 0) return;
+        int radius = DtIntegration.yieldRadius(state, WoodThickness.radius(state));
+        if (WoodYield.isTwig(radius)) {
+            if (level.random.nextInt(10) == 0) {
+                ItemStack stick = species.getFamily().getStick(1);
+                drops.accept(pos, stick.isEmpty() ? new ItemStack(Items.STICK) : stick);
+            }
+            return;
         }
-        return null;
+        for (ItemStack extra : DtIntegration.branchDrops(level, species, index, 0, tool)) {
+            if (!extra.isEmpty()) drops.accept(pos, extra);
+        }
     }
 
-    private static int fortuneLevel(ServerLevel level, ItemStack tool) {
-        if (tool.isEmpty()) return 0;
-        Holder<Enchantment> fortune = level.registryAccess().lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(Enchantments.FORTUNE);
-        return EnchantmentHelper.getTagEnchantmentLevel(fortune, tool);
-    }
-
-    /** @return how many owed seeds this break paid */
-    private static int dropLeaves(ServerLevel level, Set<BlockPos> leaves, FallenTreeBody body,
+    private static void dropLeaves(ServerLevel level, Set<BlockPos> leaves, FallenTreeBody body,
                                   Player player, BiConsumer<BlockPos, ItemStack> drops) {
-        if (player != null && player.isCreative()) return 0;
+        if (player != null && player.isCreative()) return;
         Species species = body.species();
         ItemStack tool = player == null ? ItemStack.EMPTY : player.getMainHandItem();
-        List<BlockPos> breaking = new ArrayList<>();
-        for (BlockPos pos : leaves) {
-            if (!DtIntegration.isLeaves(level.getBlockState(pos))) continue;
-            breaking.add(pos);
-            for (ItemStack drop : leafDrops(level, Set.of(pos), species, player, tool)) {
-                drops.accept(pos, drop);
-            }
-        }
-        if (breaking.isEmpty() || shears(tool)) return 0;
-        int owed = SeedYield.take(body.pendingSeeds(), body.leaves().size(), breaking.size(),
-                () -> level.getRandom().nextFloat());
-        ItemStack seed = species.getSeedStack(1);
-        if (seed.isEmpty() || owed <= 0) return 0;
-        for (int i = 0; i < owed; i++) {
-            drops.accept(breaking.get(level.getRandom().nextInt(breaking.size())), seed.copy());
-        }
-        return owed;
-    }
-
-    private static boolean shears(ItemStack tool) {
-        return !tool.isEmpty() && (tool.is(Items.SHEARS) || tool.canPerformAction(ItemAbilities.SHEARS_HARVEST));
-    }
-
-    private static List<ItemStack> leafDrops(ServerLevel level, Set<BlockPos> leaves, Species species, Player player,
-                                             ItemStack tool) {
-        List<ItemStack> drops = new ArrayList<>();
         for (BlockPos pos : leaves) {
             BlockState state = level.getBlockState(pos);
             if (!DtIntegration.isLeaves(state)) continue;
-            drops.addAll(state.getBlock() instanceof DynamicLeavesBlock dynamicLeaves
+            List<ItemStack> leafDrops = state.getBlock() instanceof DynamicLeavesBlock dynamicLeaves
                     ? dynamicLeaves.getLeavesProperties().getDrops(level, pos, tool, species)
-                    : Block.getDrops(state, level, pos, null, player, tool));
+                    : LeafDrops.ordinary(Block.getDrops(state, level, pos, null, player, tool));
+            for (ItemStack drop : leafDrops) drops.accept(pos, drop);
         }
-        return drops;
     }
 
     /** Collapses same-item stacks so a tooltip shows one count per item. */

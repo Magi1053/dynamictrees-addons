@@ -3,16 +3,15 @@ package com.skcraft.dtsable.dt;
 import com.dtteam.dynamictrees.api.network.BranchDestructionData;
 import com.dtteam.dynamictrees.block.branch.BranchBlock;
 import com.dtteam.dynamictrees.tree.TreeHelper;
-import com.dtteam.dynamictrees.tree.species.Species;
 import com.dtteam.dynamictrees.utility.EntityUtils;
+import com.skcraft.dtsable.tree.TreeHarvest;
+import com.skcraft.dtsable.tree.WoodYield;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.util.RandomSource;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
@@ -23,19 +22,10 @@ import net.neoforged.neoforge.event.level.BlockEvent;
 
 /**
  * Native player tool policy: discard wrong-tool cuts without loot or a falling body.
- * Thin twigs remain punchable for partial sticks and occasional seeds.
+ * Small branches remain punchable with a chance of one family stick; seeds come only from their removed leaves.
  */
 public final class TreeToolPolicy {
-    /** Dynamic Trees radius-2 twigs and thinner. */
-    private static final int MAX_THIN_BRANCH_RADIUS = 2;
-    /** NetVolumeNode: radius² × 64 raw units per branch block; 4096 raw = 1 log. */
-    private static final float LOG_VOLUME_PER_THIN_PIECE = 64.0F / 4096.0F;
     private static final float PUNCH_BREAK_SPEED = 1.5F;
-    /**
-     * Per destroyed thin piece, chance to contribute a seed roll. Combined as
-     * {@code 1 - (1 - p)^pieces} so longer tips are likelier but still rare.
-     */
-    private static final float SEED_DROP_CHANCE_PER_PIECE = 0.125F;
 
     private TreeToolPolicy() {}
 
@@ -55,6 +45,7 @@ public final class TreeToolPolicy {
 
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onBreakSpeed(PlayerEvent.BreakSpeed event) {
+        if (!DtSableConfig.isEnabled()) return;
         if (shouldDiscardTrunk(event.getState(), event.getEntity())) {
             event.setNewSpeed(0.2F);
             return;
@@ -68,7 +59,7 @@ public final class TreeToolPolicy {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onBlockBreak(BlockEvent.BreakEvent event) {
-        if (event.isCanceled()) {
+        if (event.isCanceled() || !DtSableConfig.isEnabled()) {
             return;
         }
 
@@ -91,7 +82,7 @@ public final class TreeToolPolicy {
 
         level.levelEvent(2001, pos, Block.getId(state));
         if (level.getGameRules().getBoolean(GameRules.RULE_DOBLOCKDROPS)) {
-            dropPunchLoot(level, pos, data);
+            dropPunchLoot(level, data);
         }
 
         event.setCanceled(true);
@@ -119,47 +110,17 @@ public final class TreeToolPolicy {
         return true;
     }
 
-    private static void dropPunchLoot(ServerLevel level, BlockPos pos, BranchDestructionData data) {
-        int pieces = countThinPieces(data);
-        if (pieces <= 0) {
-            return;
-        }
-
-        // DT leftover-log stick rate: sticks ≈ logVolume × 8. One thin piece → ~0.125 sticks.
-        int sticks = rollCount(pieces * LOG_VOLUME_PER_THIN_PIECE * 8.0F, level.random);
-        if (sticks > 0) {
-            Block.popResource(level, pos, new ItemStack(Items.STICK, sticks));
-        }
-
-        Species species = data.species;
-        if (species == null || species == Species.NULL_SPECIES || !species.hasSeed() || !species.shouldDropSeeds()) {
-            return;
-        }
-
-        float seedChance = 1.0F - (float) Math.pow(1.0F - SEED_DROP_CHANCE_PER_PIECE, pieces);
-        if (level.random.nextFloat() < seedChance) {
-            Block.popResource(level, pos, species.getSeedStack(1));
-        }
-    }
-
-    /** Whole items from an expected count, with a fractional roll for the remainder. */
-    private static int rollCount(float expected, RandomSource random) {
-        int count = (int) expected;
-        if (random.nextFloat() < expected - count) {
-            count++;
-        }
-        return count;
-    }
-
-    private static int countThinPieces(BranchDestructionData data) {
-        int pieces = 0;
-        int branches = data.getNumBranches();
-        for (int i = 0; i < branches; i++) {
-            if (data.getBranchRadius(i) <= MAX_THIN_BRANCH_RADIUS) {
-                pieces++;
+    private static void dropPunchLoot(ServerLevel level, BranchDestructionData data) {
+        for (int i = 0; i < data.getNumBranches(); i++) {
+            BlockState state = DtIntegration.branchState(data, i);
+            if (state != null && WoodYield.isTwig(DtIntegration.yieldRadius(state, DtIntegration.radius(state)))) {
+                TreeHarvest.dropBranchExtras(level, data.species, DtIntegration.branchPos(data, i), state,
+                        ItemStack.EMPTY, (at, stack) -> Block.popResource(level, at, stack));
             }
         }
-        return pieces;
+        for (BranchBlock.ItemStackPos drop : data.leavesDrops) {
+            if (!drop.stack.isEmpty()) Block.popResource(level, data.cutPos.offset(drop.pos), drop.stack);
+        }
     }
 
     private static boolean isThinBranch(BlockState state) {
@@ -167,8 +128,7 @@ public final class TreeToolPolicy {
             return false;
         }
 
-        BranchBlock branch = TreeHelper.getBranch(state);
-        return branch != null && branch.getRadius(state) <= MAX_THIN_BRANCH_RADIUS;
+        return WoodYield.isTwig(DtIntegration.yieldRadius(state, DtIntegration.radius(state)));
     }
 
     private static boolean isAxe(ItemStack stack) {

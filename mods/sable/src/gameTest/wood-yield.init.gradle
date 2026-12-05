@@ -1,0 +1,16 @@
+allprojects { p ->
+    p.pluginManager.withPlugin('net.neoforged.moddev') {
+        if (p.name == 'sable') {
+            p.sourceSets.main.java.srcDir('src/gameTest/java')
+            p.sourceSets.main.resources.srcDir('src/gameTest/resources')
+            p.neoForge.runs {
+                woodYieldTest {
+                    type = 'gameTestServer'
+                    gameDirectory = p.file("run/wood-yield-${p.findProperty('woodYieldRunId') ?: 'probe'}")
+                    systemProperty 'neoforge.enabledGameTestNamespaces', 'dtsable'
+                    jvmArgument '-Xmx6G'
+                }
+            }
+        }
+    }
+}

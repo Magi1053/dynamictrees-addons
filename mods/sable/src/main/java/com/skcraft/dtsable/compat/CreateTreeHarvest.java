@@ -8,7 +8,9 @@ import com.skcraft.dtsable.dt.DtIntegration;
 import com.skcraft.dtsable.tree.FallenTreeRegistry;
 import com.skcraft.dtsable.tree.TreeHarvest;
 import com.skcraft.dtsable.tree.WoodBudget;
-import com.skcraft.dtsable.tree.WoodYield;
+import com.skcraft.dtsable.tree.LeafDrops;
+import com.skcraft.dtsable.tree.FellingBudget;
+import com.skcraft.dtsable.tree.StandingTreeYield;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -112,7 +114,8 @@ public final class CreateTreeHarvest {
             return true;
         });
         for (BranchBlock.ItemStackPos leafDrop : data.leavesDrops) {
-            if (!leafDrop.stack.isEmpty()) drops.accept(data.cutPos.offset(leafDrop.pos), leafDrop.stack);
+            if (!leafDrop.stack.isEmpty() && !LeafDrops.isStick(leafDrop.stack, data.species))
+                drops.accept(data.cutPos.offset(leafDrop.pos), leafDrop.stack);
         }
     }
 
@@ -122,22 +125,21 @@ public final class CreateTreeHarvest {
 
     private static void dropWood(ServerLevel level, BranchDestructionData data, ItemStack tool,
                                   BiConsumer<BlockPos, ItemStack> drops) {
-        BlockState base = data.basePos == null ? null : level.getBlockState(data.basePos);
-        int radius = base == null || base.isAir() ? 0
-                : DtIntegration.yieldRadius(base, DtIntegration.radius(base));
-        for (int i = 0; i < data.getNumBranches(); i++) {
-            BlockState state = DtIntegration.branchState(data, i);
-            if (state != null) radius = Math.max(radius,
-                    DtIntegration.yieldRadius(state, DtIntegration.branchRadius(data, i)));
-        }
+        var snapshot = StandingTreeYield.snapshot(data);
+        int radius = snapshot == null ? 8 : StandingTreeYield.baseRadius(level, snapshot);
         Map<Integer, Integer> budget = new HashMap<>();
         double scale = DtIntegration.lootVolumeScale(data.species);
         for (int i = 0; i < data.getNumBranches(); i++) {
             BlockState state = DtIntegration.branchState(data, i);
-            if (state != null) WoodBudget.add(budget, state, DtIntegration.branchRadius(data, i), radius, scale);
+            if (state != null) {
+                WoodBudget.add(budget, state, DtIntegration.branchRadius(data, i), radius, scale);
+                TreeHarvest.dropBranchExtras(level, data.species, DtIntegration.branchPos(data, i), state, tool, drops);
+            }
         }
-        budget.forEach((index, volume) -> {
-            int paid = WoodYield.pay(volume, 0).paidVolume();
+        var allocation = FellingBudget.allocate(StandingTreeYield.remainder(level, snapshot), List.of(budget));
+        StandingTreeYield.commit(level, snapshot, allocation.remainder());
+        Map<Integer, Integer> paidBudget = new HashMap<>(allocation.pieces().getFirst());
+        paidBudget.forEach((index, paid) -> {
             for (ItemStack stack : DtIntegration.branchDrops(level, data.species, index, paid, tool)) {
                 if (!stack.isEmpty()) drops.accept(data.cutPos, stack);
             }
